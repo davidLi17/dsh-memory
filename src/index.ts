@@ -970,6 +970,7 @@ function projectBaseFor(cwd: string): string | undefined {
 
 const TOUCHED_DIRS_KEY = 'dsh-memory:touched-dirs'
 const TOUCHED_DIRS_CAP = 200
+type TouchDirItem = string | { cd: string; workspaceRoot?: true }
 
 /**
  * Model tool → the argument naming a filesystem location it touches.
@@ -988,17 +989,19 @@ const TOUCH_TOOL_ARGS: Record<string, string> = {
  * erases schemas to `{ parse(value) }` (its ErasedDefinition) and calls it
  * only when seeding from the persisted cache — this is the zero-dependency
  * equivalent of `z.array(z.union([z.string(), z.object({ cd: z.string() })]))`.
- * v2/v3 items: a touch string, or a {cd} marker recording one working_directory
+ * Items: a touch string, a legacy {cd} marker, or a host-owned workspace
+ * marker {cd, workspaceRoot: true}, recording one working-directory
  * hop. Pure-string states (the v1 shape) parse unchanged — that IS the
  * shape compatibility; persisted older-version rows are discarded by the
  * registry on the version bump and refolded from the session log.
  */
 const isTouchedDirsItem = (x: unknown): boolean =>
   (typeof x === 'string' && x !== '')
-  || (typeof x === 'object' && x !== null && typeof (x as { cd?: unknown }).cd === 'string' && (x as { cd: string }).cd !== '')
+  || (typeof x === 'object' && x !== null && typeof (x as { cd?: unknown }).cd === 'string' && (x as { cd: string }).cd !== ''
+    && (!Object.hasOwn(x, 'workspaceRoot') || (x as { workspaceRoot?: unknown }).workspaceRoot === true))
 
 const touchedDirsSchema = {
-  parse(value: unknown): Array<string | { cd: string }> {
+  parse(value: unknown): TouchDirItem[] {
     if (!Array.isArray(value) || !value.every(isTouchedDirsItem)) throw new Error('touched-dirs state must be (string | {cd})[]')
     return value
   },
@@ -1021,8 +1024,8 @@ const CD_TOOL = 'working_directory'
  * survives session resume and clears for fresh sessions — exactly the
  * CLAUDE.md semantics we want.
  */
-function foldTouchedDirs(state: unknown, event: unknown): Array<string | { cd: string }> {
-  const cur = state as Array<string | { cd: string }>
+function foldTouchedDirs(state: unknown, event: unknown): TouchDirItem[] {
+  const cur = state as TouchDirItem[]
   const e = event as { type?: unknown, data?: unknown, name?: unknown, arguments?: unknown } | null | undefined
   if (e === null || e === undefined) return cur
   const committed = e.data !== null && typeof e.data === 'object'
@@ -1030,9 +1033,11 @@ function foldTouchedDirs(state: unknown, event: unknown): Array<string | { cd: s
   // Official Session events wrap data and retain raw JSON arguments. Only a
   // committed directory change may move that log's cursor: a requested cd can
   // fail, and replaying both a relative request and its commit would double it.
-  if (e.type === 'working-directory/change') {
+  if (e.type === 'working-directory/change' || e.type === 'workspace-root/change') {
     const cwd = payload.cwd
-    return typeof cwd === 'string' && path.isAbsolute(cwd) ? pushTouchedCapped(cur, { cd: cwd }) : cur
+    if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return cur
+    if (e.type === 'workspace-root/change') return committed ? pushTouchedCapped(cur, { cd: cwd, workspaceRoot: true }) : cur
+    return pushTouchedCapped(cur, { cd: cwd })
   }
   if (e.type !== 'tool/call') return cur
   if (committed && payload.name === CD_TOOL) return cur
@@ -1067,7 +1072,7 @@ function foldTouchedDirs(state: unknown, event: unknown): Array<string | { cd: s
  * marker — dropping one corrupts the replay cursor for every later relative
  * touch — so the oldest touch (string) goes first; an all-marker state
  * degrades to oldest-first. */
-function pushTouchedCapped(items: Array<string | { cd: string }>, item: string | { cd: string }): Array<string | { cd: string }> {
+function pushTouchedCapped(items: TouchDirItem[], item: TouchDirItem): TouchDirItem[] {
   const next = [...items, item]
   if (next.length <= TOUCHED_DIRS_CAP) return next
   const victim = next.findIndex(x => typeof x === 'string')
@@ -1092,7 +1097,7 @@ async function registerTouchedDirsProjection(ctx: Context): Promise<TouchedDirsR
     if (projections === undefined || typeof projections.register !== 'function') return undefined
     const handle = await projections.register({
       key: TOUCHED_DIRS_KEY,
-      stateVersion: 3, // Refold old caches: official event envelopes and committed cwd changes.
+      stateVersion: 4, // Refold old caches to retain host-owned workspace-root transitions.
       stateSchema: touchedDirsSchema,
       schema: touchedDirsSchema, // Legacy snapshot-only registry.
       view: (state: unknown) => state,
@@ -1174,6 +1179,29 @@ function dirTagChain(projRoot: string, absDir: string, into: Set<string>): void 
   for (let i = 1; i <= parts.length; i++) into.add(parts.slice(0, i).join('/'))
 }
 
+/**
+ * Use the host's published, version-checked projection view to identify
+ * workingDirectory's workspace-root generation (v3 on DSH 0.2.3 alpha).
+ * This checks one wire key without scanning a Session or cloning its state.
+ */
+function workspaceMoveMode(ctx: Context): 'legacy' | 'workspace-root' | 'unknown' {
+  const host = ctx as unknown as { get?: (name: string) => unknown }
+  const projections = host.get?.('sessionProjections') as
+    | { viewCheckpoint?: (rows: unknown, keys: readonly string[]) => object }
+    | undefined
+  if (typeof projections?.viewCheckpoint !== 'function' || host.get?.('workingDirectory') === undefined) return 'legacy'
+  try {
+    const accepts = (ver: number) => Object.hasOwn(
+      projections.viewCheckpoint!({ workingDirectory: { ver, seq: -1, val: null } }, ['workingDirectory']), 'workingDirectory')
+    if (accepts(3)) return 'workspace-root'
+    if (accepts(1)) return 'legacy'
+  } catch {
+    // A host with an unrecognized directory replay policy must not attribute a
+    // relative touch to a guessed directory. Explicit absolute touches stay valid.
+  }
+  return 'unknown'
+}
+
 function registerMemoryGuidance(ctx: Context, touchedDirs?: TouchedDirsReader): void {
   const systemPrompt = (ctx as unknown as { systemPrompt?: SystemPromptService }).systemPrompt
   if (systemPrompt === undefined) return // host composition has no systemPrompt service
@@ -1239,14 +1267,17 @@ function registerMemoryGuidance(ctx: Context, touchedDirs?: TouchedDirsReader): 
               // recorded working_directory cd markers — never against the
               // assembly-time cwd (that drops tags after a cd back, P1, and leaks
               // tags into never-touched areas after a cd forward, P2).
+              const moveMode = workspaceMoveMode(ctx)
               let cursor = sessionCwdOfAgent(args?.agent) ?? sessionCwd
               for (const item of touched) {
                 if (item !== null && typeof item === 'object') {
-                  const cd = (item as { cd?: unknown }).cd
+                  const { cd, workspaceRoot } = item as { cd?: unknown; workspaceRoot?: unknown }
+                  if (moveMode === 'unknown' || (workspaceRoot === true) !== (moveMode === 'workspace-root')) continue
                   if (typeof cd === 'string' && cd.trim() !== '') cursor = path.isAbsolute(cd) ? cd : path.resolve(cursor, cd)
                   continue
                 }
                 if (typeof item !== 'string' || item.trim() === '') continue
+                if (moveMode === 'unknown' && !path.isAbsolute(item)) continue
                 const abs = path.isAbsolute(item) ? item : path.resolve(cursor, item)
                 // fold stores raw argument paths: read/edit/write/grep(file) hand us a FILE,
                 // glob/grep(dir)/pwsh hand us a DIRECTORY. dirname alone strips the deepest

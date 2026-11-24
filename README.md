@@ -7,7 +7,7 @@
 
 ## davidLi17 自用版 / Personal fork
 
-基于 [annkun/dsh-memory](https://github.com/annkun/dsh-memory)，保留 MIT 许可证与上游归属。当前自用版：`26.11.12-lhg`。
+基于 [annkun/dsh-memory](https://github.com/annkun/dsh-memory)，保留 MIT 许可证与上游归属。当前自用版：`26.11.24-lhg`。
 
 安装或切换到此版本（DSH Desktop）：
 
@@ -26,6 +26,10 @@ dsh plugin --profile desktop add 'github:davidLi17/dsh-memory#main'
 `memory_save` 建议明确选择 scope 和 kind；旧调用省略 scope 时保持原有自动选择，省略 kind 时保留已有用途，新条目默认 memory。模型不再从已知会话的项目旁路检索宿主启动目录的项目记忆。
 
 This fork separates purpose (`memory` / `reference`) from scope (`user` / `project`). References remain searchable without standing prompt injection. Existing files keep their behavior. The settings editor can reclassify or move entries to a known workspace without overwriting destination entries. No automatic migration, classifier service, or extra runtime dependency is introduced.
+
+### DSH 0.2.3-alpha.2 目录切换适配（26.11.24-lhg）
+
+仅调整目录触达的重放：新版跟随宿主提交的工作区目录变更，不把退役的旧目录事件算作新版的目录移动；旧版继续使用原有事件。保留项目与用户记忆、参考条目及其他会话的隔离规则。版本验证范围为官方 rc.5 与 alpha.2；未改设置面板或其权限。
 
 ### DSH 0.2.2-rc.2 源码宿主验证（26.11.12-lhg）
 
