@@ -258,3 +258,21 @@ test('fold 卫生：无关事件同引用；路径去重；200 上限丢最旧',
   assert.deepEqual(capped[0], { cd: '/somewhere' }, '逐出永不吞 cd 标记（否则后续相对触碰的回放游标就错了）')
   assert.ok(capped.includes('f204.ts') && !capped.includes('f0.ts'), '溢出丢最旧的触碰项')
 })
+
+test('0.3 SessionData replays host workspace moves without using the retired checkpoint reader', () => {
+  const a = agent(root, [{ cd: path.join(root, 'frontend'), workspaceRoot: true }, 'src/x.ts'])
+  a.session.readonlyView = () => ({
+    getState: key => key === 'workingDirectory' ? { meta: { stateVersion: 3, registered: true, error: false } } : undefined,
+  })
+  assert.match(auto.text({ agent: a }), /Frontend src memory/)
+})
+
+test('unknown SessionData workspace semantics do not activate relative-path memory', () => {
+  const a = agent(root, ['frontend/src/x.ts', path.join(root, 'backend', 'y.ts')])
+  a.session.readonlyView = () => ({
+    getState: () => ({ meta: { stateVersion: 99, registered: true, error: false } }),
+  })
+  const text = auto.text({ agent: a })
+  assert.doesNotMatch(text, /Frontend src memory/)
+  assert.match(text, /Backend memory/)
+})

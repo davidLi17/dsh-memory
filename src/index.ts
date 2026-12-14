@@ -1234,7 +1234,22 @@ function dirTagChain(projRoot: string, absDir: string, into: Set<string>): void 
  * workingDirectory's workspace-root generation (v3 on DSH 0.2.3 alpha).
  * This checks one wire key without scanning a Session or cloning its state.
  */
-function workspaceMoveMode(ctx: Context): 'legacy' | 'workspace-root' | 'unknown' {
+function workspaceMoveMode(ctx: Context, session: unknown): 'legacy' | 'workspace-root' | 'unknown' {
+  const view = session as { readonlyView?: () => {
+    getState?: (key: string) => { meta?: { registered?: boolean; error?: boolean; stateVersion?: number } } | undefined
+  } }
+  // In 0.3, working-directory state metadata lives on SessionData.
+  // If the new API cannot identify a valid live state, do not replay relative paths against a guessed cwd.
+  try {
+    const data = view.readonlyView?.()
+    if (typeof data?.getState === 'function') {
+      const meta = data.getState('workingDirectory')?.meta
+      if (meta?.registered !== true || meta.error !== false) return 'unknown'
+      return meta.stateVersion === 3 ? 'workspace-root' : meta.stateVersion === 1 ? 'legacy' : 'unknown'
+    }
+  } catch {
+    return 'unknown'
+  }
   const host = ctx as unknown as { get?: (name: string) => unknown }
   const projections = host.get?.('sessionProjections') as
     | { viewCheckpoint?: (rows: unknown, keys: readonly string[]) => object }
@@ -1317,7 +1332,7 @@ function registerMemoryGuidance(ctx: Context, touchedDirs?: TouchedDirsReader): 
               // recorded working_directory cd markers — never against the
               // assembly-time cwd (that drops tags after a cd back, P1, and leaks
               // tags into never-touched areas after a cd forward, P2).
-              const moveMode = workspaceMoveMode(ctx)
+              const moveMode = workspaceMoveMode(ctx, agentSession)
               let cursor = sessionCwdOfAgent(args?.agent) ?? sessionCwd
               for (const item of touched) {
                 if (item !== null && typeof item === 'object') {

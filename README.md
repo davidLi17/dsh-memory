@@ -27,6 +27,10 @@ dsh plugin --profile desktop add 'github:davidLi17/dsh-memory#main'
 
 This fork separates purpose (`memory` / `reference`) from scope (`user` / `project`). References remain searchable without standing prompt injection. Existing files keep their behavior. The settings editor can reclassify or move entries to a known workspace without overwriting destination entries. No automatic migration, classifier service, or extra runtime dependency is introduced.
 
+### DSH 0.3.0-rc.1 目录记忆修复（26.12.14-lhg）
+
+在 0.3.0-rc.1 上直接读取宿主 SessionData 的目录版本；进入子目录、读过文件再回到原目录后，仍能找到已触达的目录记忆，其他会话不会收到该记忆。无法确认目录语义时，不猜测相对路径。旧版宿主继续走原路径。已验证 Linux Web 上的安装与设置接口，以及官方 0.3.0-rc.1 会话组件的目录回放；不是 macOS / Windows 桌面端兼容声明。
+
 ### DSH 0.2.3-alpha.2 目录切换适配（26.11.24-lhg）
 
 仅调整目录触达的重放：新版跟随宿主提交的工作区目录变更，不把退役的旧目录事件算作新版的目录移动；旧版继续使用原有事件。保留项目与用户记忆、参考条目及其他会话的隔离规则。版本验证范围为官方 rc.5 与 alpha.2；未改设置面板或其权限。
